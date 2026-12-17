@@ -1,0 +1,28 @@
+# Machine-specific configuration and data
+.env
+.env.*
+!.env.example
+ansible/inventory.ini
+ansible/drill.ini
+private/
+backup.env
+rclone.conf
+drill.conf
+state/
+recovery/
+*.dump
+*.pem
+*.key
+.maintenance.lock
+
+# Plans and state may include private data
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash*.log
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

@@ -1,0 +1,124 @@
+name: forja
+
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  db:
+    <<: *common
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a PostgreSQL admin password}
+      FORGEJO_DB_PASSWORD: ${FORGEJO_DB_PASSWORD:?Set the database role password}
+    volumes:
+      - ./state/postgres:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/10-forgejo.sql:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD-SHELL", 'PGPASSWORD="$${FORGEJO_DB_PASSWORD}" psql -h 127.0.0.1 -U forgejo -d forgejo -w -c "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    stop_grace_period: 2m
+
+  forgejo:
+    <<: *common
+    image: codeberg.org/forgejo/forgejo:15.0.13
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      FORGEJO____APP_NAME: Forja
+      FORGEJO____RUN_MODE: prod
+      FORGEJO__database__DB_TYPE: postgres
+      FORGEJO__database__HOST: db:5432
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD: ${FORGEJO_DB_PASSWORD:?Missing role password}
+      FORGEJO__server__DOMAIN: ${DOMAIN:?Set the public hostname}
+      FORGEJO__server__ROOT_URL: https://${DOMAIN}/
+      FORGEJO__server__PROTOCOL: http
+      FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__server__SSH_DOMAIN: ${DOMAIN}
+      FORGEJO__server__SSH_PORT: "2222"
+      FORGEJO__server__START_SSH_SERVER: "false"
+      FORGEJO__server__LFS_START_SERVER: "true"
+      FORGEJO__server__LFS_MAX_FILE_SIZE: "0"
+      FORGEJO__server__LFS_JWT_SECRET: ${LFS_JWT_SECRET:?Missing LFS secret}
+      FORGEJO__security__SECRET_KEY: ${FORGEJO_SECRET_KEY:?Missing encryption key}
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__security__REVERSE_PROXY_LIMIT: "1"
+      FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "172.30.77.2/32"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "false"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+      FORGEJO__repository__DEFAULT_PRIVATE: private
+      FORGEJO__repository__FORCE_PRIVATE: "true"
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__lfs__STORAGE_TYPE: minio
+      FORGEJO__lfs__MINIO_ENDPOINT: ${OVH_S3_ENDPOINT:?Set the OVH endpoint}
+      FORGEJO__lfs__MINIO_ACCESS_KEY_ID: ${OVH_S3_ACCESS_KEY:?Missing OVH key}
+      FORGEJO__lfs__MINIO_SECRET_ACCESS_KEY: ${OVH_S3_SECRET_KEY:?Missing OVH secret}
+      FORGEJO__lfs__MINIO_BUCKET: ${OVH_S3_BUCKET:?Missing OVH bucket}
+      FORGEJO__lfs__MINIO_LOCATION: ${OVH_S3_REGION:?Missing S3 region}
+      FORGEJO__lfs__MINIO_BASE_PATH: lfs/
+      FORGEJO__lfs__MINIO_USE_SSL: "true"
+      FORGEJO__lfs__MINIO_INSECURE_SKIP_VERIFY: "false"
+      FORGEJO__lfs__SERVE_DIRECT: "false"
+    volumes:
+      - ./state/forgejo:/data
+    ports:
+      - "2222:22"
+    networks: [edge, database]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/healthz"]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+      start_period: 45s
+    stop_grace_period: 2m
+
+  caddy:
+    <<: *common
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?Missing domain}
+      ACME_EMAIL: ${ACME_EMAIL:?Set the certificate contact}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./state/caddy/data:/data
+      - ./state/caddy/config:/config
+    networks:
+      edge:
+        ipv4_address: 172.30.77.2
+
+  uptime:
+    <<: *common
+    image: louislam/uptime-kuma:2
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./state/uptime:/app/data
+    networks: [monitoring]
+    stop_grace_period: 1m
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/29
+  database:
+    internal: true
+  monitoring: {}

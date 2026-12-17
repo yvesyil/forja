@@ -1,0 +1,23 @@
+# OVH read-only key for the primary bucket. Match stack/.env.
+[ovh]
+type = s3
+provider = Other
+env_auth = false
+access_key_id = CHANGE_ME
+secret_access_key = CHANGE_ME
+region = sbg
+endpoint = https://s3.sbg.io.cloud.ovh.net
+no_check_bucket = true
+force_path_style = true
+
+# Separate private Hetzner bucket. Do not reuse the primary key.
+[hetzner]
+type = s3
+provider = Other
+env_auth = false
+access_key_id = CHANGE_ME
+secret_access_key = CHANGE_ME
+region = fsn1
+endpoint = https://fsn1.your-objectstorage.com
+no_check_bucket = true
+force_path_style = true

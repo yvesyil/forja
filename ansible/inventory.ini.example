@@ -1,0 +1,2 @@
+[forgejo]
+forja ansible_host=192.0.2.10 ansible_user=debian ansible_port=22 ansible_python_interpreter=/usr/bin/python3

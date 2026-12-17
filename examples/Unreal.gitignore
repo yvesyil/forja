@@ -1,0 +1,28 @@
+# Generated Unreal project files
+/Binaries/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+/Plugins/**/Intermediate/
+/.vs/
+/.vscode/
+/.idea/
+*.sln
+*.suo
+*.VC.db
+*.VC.opendb
+*.xcodeproj/
+*.xcworkspace/
+*.code-workspace
+*.opensdf
+*.sdf
+*.sln.DotSettings.user
+*.log
+*.tmp
+*.blend1
+.DS_Store
+Thumbs.db
+
+# Keep Build/, Config/, Content/, Source/, the .uproject, and prebuilt plugin
+# binaries that cannot be rebuilt from source. Ignore generated plugin Binaries/
+# individually once you have checked which plugins ship source.

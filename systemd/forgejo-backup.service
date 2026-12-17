@@ -1,0 +1,16 @@
+[Unit]
+Description=Mirror Forja LFS and snapshot Forgejo, PostgreSQL and Uptime Kuma
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/forgejo
+ExecStart=/opt/forgejo/scripts/backup.sh
+UMask=0077
+TimeoutStartSec=infinity
+TimeoutStopSec=5min
+PrivateTmp=true
+NoNewPrivileges=true

@@ -1,0 +1,207 @@
+---
+- name: Deploy Forja
+  hosts: forgejo
+  become: true
+  gather_facts: true
+  vars:
+    forge_dir: /opt/forgejo
+    project: "{{ playbook_dir }}/.."
+  tasks:
+    - name: Require a supported Debian VPS
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Debian'
+          - ansible_facts['distribution_major_version'] in ['12', '13']
+          - ansible_facts['service_mgr'] == 'systemd'
+      tags: [always]
+
+    - name: Check for an existing server configuration
+      ansible.builtin.stat:
+        path: "{{ forge_dir }}/.env"
+        get_checksum: false
+      register: remote_env
+      tags: [always]
+
+    - name: Check the initial local settings before changing the host
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ project }}/scripts/config.py", check]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: not remote_env.stat.exists
+      tags: [stack]
+
+    - name: Prepare Debian and Docker
+      tags: [host]
+      block:
+        - name: Install host and backup tools
+          ansible.builtin.apt:
+            name:
+              - ca-certificates
+              - python3
+              - python3-apt
+              - unattended-upgrades
+              - util-linux
+              - restic
+              - rclone
+            update_cache: true
+            cache_valid_time: 3600
+            state: present
+
+        - name: Get the Debian package architecture
+          ansible.builtin.command: dpkg --print-architecture
+          changed_when: false
+          register: arch
+
+        - name: Prepare APT keyring directory
+          ansible.builtin.file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: "0755"
+
+        - name: Download Docker's repository key
+          ansible.builtin.get_url:
+            url: https://download.docker.com/linux/debian/gpg
+            dest: /etc/apt/keyrings/docker.asc
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Scope the key to Docker's Debian repository
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/docker.sources
+            mode: "0644"
+            content: |
+              Types: deb
+              URIs: https://download.docker.com/linux/debian
+              Suites: {{ ansible_facts['distribution_release'] }}
+              Components: stable
+              Architectures: {{ arch.stdout }}
+              Signed-By: /etc/apt/keyrings/docker.asc
+
+        - name: Install Docker Engine and the Compose plugin
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+            update_cache: true
+            state: present
+
+        - name: Start Docker at boot
+          ansible.builtin.systemd_service:
+            name: docker
+            enabled: true
+            state: started
+
+        - name: Create the private deployment tree
+          ansible.builtin.file:
+            path: "{{ forge_dir }}{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+          loop: ["", "/state", "/scripts"]
+
+        - name: Install backup service and inactive schedule
+          ansible.builtin.copy:
+            src: "{{ project }}/systemd/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: [forgejo-backup.service, forgejo-backup.timer]
+          register: backup_units
+
+        - name: Reload service definitions
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: backup_units.changed
+
+    - name: Configure the services
+      tags: [stack]
+      block:
+        - name: Check for ongoing maintenance
+          ansible.builtin.command: flock -n .maintenance.lock true
+          args:
+            chdir: "{{ forge_dir }}"
+          changed_when: false
+
+        - name: Create initial data directory for the container's git account
+          ansible.builtin.file:
+            path: "{{ forge_dir }}/state/forgejo"
+            state: directory
+            owner: "1000"
+            group: "1000"
+            mode: "0750"
+
+        - name: Install Compose and database bootstrap files
+          ansible.builtin.copy:
+            src: "{{ project }}/stack/{{ item }}"
+            dest: "{{ forge_dir }}/{{ item }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: [compose.yaml, init-db.sql]
+
+        - name: Install Caddy configuration
+          ansible.builtin.copy:
+            src: "{{ project }}/stack/Caddyfile"
+            dest: "{{ forge_dir }}/Caddyfile"
+            owner: root
+            group: root
+            mode: "0644"
+          register: caddy_config
+
+        - name: Install maintenance scripts
+          ansible.builtin.copy:
+            src: "{{ project }}/scripts/{{ item }}"
+            dest: "{{ forge_dir }}/scripts/{{ item }}"
+            owner: root
+            group: root
+            mode: "0700"
+          loop: [config.py, backup.py, backup.sh]
+
+        - name: Seed the environment only on a fresh install
+          ansible.builtin.copy:
+            src: "{{ project }}/stack/.env"
+            dest: "{{ forge_dir }}/.env"
+            owner: root
+            group: root
+            mode: "0600"
+            force: false
+          when: not remote_env.stat.exists
+          no_log: true
+          diff: false
+
+        - name: Restrict the existing environment without overwriting it
+          ansible.builtin.file:
+            path: "{{ forge_dir }}/.env"
+            state: file
+            owner: root
+            group: root
+            mode: "0600"
+            follow: false
+
+        - name: Validate the effective server settings
+          ansible.builtin.command: python3 scripts/config.py check
+          args:
+            chdir: "{{ forge_dir }}"
+          changed_when: false
+
+        - name: Validate Compose without printing resolved secrets
+          ansible.builtin.command: docker compose config --quiet
+          args:
+            chdir: "{{ forge_dir }}"
+          changed_when: false
+
+        - name: Start the services and wait for readiness
+          ansible.builtin.command: flock -n .maintenance.lock docker compose up -d --wait --wait-timeout 300
+          args:
+            chdir: "{{ forge_dir }}"
+          register: compose_up
+          changed_when: "('Created' in compose_up.stderr) or ('Started' in compose_up.stderr) or ('Recreated' in compose_up.stderr)"
+
+        - name: Remount an atomically replaced Caddyfile on redeploy
+          ansible.builtin.command: flock -n .maintenance.lock docker compose restart caddy
+          args:
+            chdir: "{{ forge_dir }}"
+          when: caddy_config.changed and remote_env.stat.exists
+          changed_when: true

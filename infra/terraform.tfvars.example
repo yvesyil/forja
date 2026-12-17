@@ -1,0 +1,3 @@
+project_id  = "REPLACE_WITH_PUBLIC_CLOUD_PROJECT_ID"
+region      = "SBG"
+bucket_name = "REPLACE_WITH_UNIQUE_NAME"

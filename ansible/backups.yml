@@ -1,0 +1,32 @@
+---
+- name: Install private backup settings without enabling the timer
+  hosts: forgejo
+  become: true
+  gather_facts: false
+  vars:
+    forge_dir: /opt/forgejo
+  tasks:
+    - name: Check local configuration before copying secrets
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/../scripts/config.py", check-backup]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Install only missing backup credentials
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../private/{{ item }}"
+        dest: "{{ forge_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      loop: [backup.env, rclone.conf]
+      no_log: true
+      diff: false
+
+    - name: Check active settings against the server environment
+      ansible.builtin.command: python3 scripts/config.py check-backup
+      args:
+        chdir: "{{ forge_dir }}"
+      changed_when: false
