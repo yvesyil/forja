@@ -1,44 +1,60 @@
 # Forja
 
-Run a private Forgejo 15 LTS service on one Debian VPS. Git repositories stay on the VPS. Forgejo serves large files over HTTPS and stores them in OVHcloud S3. An independent Hetzner bucket holds an encrypted restic repository and a separate copy of the LFS objects.
+Forja is a self-hosted Git service for game projects. Ansible deploys [Forgejo and its supporting services](stack/compose.yaml) with Docker Compose on a single Debian VPS. Git history stays on the VPS. Forgejo transfers large files over HTTPS using Git LFS and stores them in a private OVHcloud S3 bucket.
 
-**Deployment status** • Source kit only. No account, domain, server, credentials or paid resources are included. Keep the existing remote and an independent asset copy until a [restore drill](docs/recovery.md) succeeds.
+This repository contains the deployment code, configuration templates and [Unreal Engine examples](examples/). The copy on GitHub covers this repository only. Game repositories, uploaded assets, accounts and production settings stay outside it.
 
-| Component | How it is reached | Data on the VPS |
+## Current deployment
+
+| Component | Purpose | Access |
 | --- | --- | --- |
-| Caddy 2 | Public TCP 80 and 443 | `state/caddy` |
-| Forgejo 15.0.13 | HTTPS through Caddy, Git SSH on TCP 2222 | `state/forgejo` |
-| PostgreSQL 17 | Internal Docker network only | `state/postgres` |
-| Uptime Kuma 2 | SSH tunnel to `127.0.0.1:3001` | `state/uptime` |
-| Debian administration | SSH on TCP 22 | `/opt/forgejo` |
+| Caddy 2 | HTTPS certificates and reverse proxy | Public TCP 80 and 443 |
+| Forgejo 15 LTS | Git repositories, issues and LFS transfers | HTTPS through Caddy, Git SSH on TCP 2222 |
+| PostgreSQL 17 | Accounts and repository metadata | Internal Docker network only |
+| OVHcloud S3 | Git LFS objects under `lfs/` | Private bucket, accessed by Forgejo |
+| Uptime Kuma 2 | Checks `/api/healthz` every minute | SSH tunnel to `127.0.0.1:3001` |
 
-The installed stack uses Docker Compose. The database creates a separate non-superuser role for Forgejo. Registration and the installer are closed, browsing requires sign-in, and new repositories are private. Forgejo trusts only Caddy's address for forwarded requests. Actions is enabled without a runner.
+The stack runs in `/opt/forgejo` on Debian 13. Administrative SSH uses TCP 22. Registration is closed, browsing requires sign-in and repositories are private. Forgejo Actions is enabled without a runner.
+
+### Backup coverage
+
+**There is no independent backup configured.** Both the VPS and the LFS bucket rely on OVHcloud.
+
+| Data | Current protection |
+| --- | --- |
+| Git repositories, PostgreSQL and service configuration on the VPS | OVHcloud [automated VPS backup](https://docs.ovhcloud.com/en/guides/bare-metal-cloud/virtual-private-servers/using-automated-backups-on-a-vps) is enabled. |
+| Git LFS files in object storage | [S3 versioning](https://docs.ovhcloud.com/en/guides/storage-and-backup/object-storage/s3-versioning) keeps earlier versions in the same bucket. Server-side AES-256 encryption is enabled. |
+
+A VPS restore leaves the S3 bucket unchanged. Recovering a game project requires both Git history and the LFS objects its commits reference. Keep a separate copy of important assets. A full restore of the live deployment remains untested.
+
+The [optional Hetzner backup workflow](#optional-independent-backups) is included in the repository. Its systemd timer is disabled.
 
 ## 1. Prepare the controller
 
-Use a Linux, macOS or WSL controller with Python 3, OpenSSH and a compatible `ansible-core`. Run commands from the extracted project root. With WSL, keep the checkout under the Linux home directory so private file modes work. The scripts use only Python's standard library.
+For a fresh installation, supply your own VPS, domain and S3 bucket.
+
+Use a Linux, macOS or WSL controller with Python 3, OpenSSH and a compatible `ansible-core`. Run the commands from the repository root. With WSL, keep the checkout under the Linux home directory so private file modes work. The scripts use only Python's standard library.
 
 ```sh
 python3 scripts/config.py init
 ```
 
-This creates the four ignored files below with private permissions on POSIX. Repeating the command preserves existing files. It generates two database passwords, a Forgejo encryption key, an LFS signing secret and a restic password. Save the secrets and a separate copy of this project offline.
+The command creates four Git-ignored files with private permissions on POSIX. It preserves existing files on subsequent runs. Fill in the first two for a standard deployment.
 
 | File | What to set |
 | --- | --- |
 | `stack/.env` | Domain, certificate email, OVH S3 endpoint, signing region, bucket and application keys |
 | `ansible/inventory.ini` | VPS IP or hostname and the image's actual administrative SSH user |
-| `private/rclone.conf` | OVH read-only key, separate Hetzner mirror key and their regional endpoints |
-| `private/backup.env` | Hetzner region, restic credentials, repository URL and mirror bucket |
+| `private/rclone.conf` | Optional backup only. Separate OVH read-only and Hetzner mirror keys and endpoints. |
+| `private/backup.env` | Optional backup only. Hetzner region, restic credentials, repository URL and mirror bucket. |
 
-Only the first two files are needed to deploy. The [backup guide](docs/backups.md) covers the other two. Do not put credentials in the example files or commit private files. Use `chmod 600` on any private files copied manually.
+Save the generated passwords, Forgejo encryption key and LFS signing secret in a secure place outside the VPS. Leave the backup templates untouched unless you enable independent backups. Keep real credentials out of example files and use `chmod 600` on private files copied manually.
 
 ## 2. Prepare cloud resources
 
 1. Choose a fresh Debian 13 or 12 OVHcloud VPS with sudo and Python 3. Start around 2 vCPU, 4 GB RAM and 40–80 GB storage, then size for Git history, temporary asset uploads, database dumps and logs. Verify prices and capacity before ordering. Install an SSH key, verify the host fingerprint in the provider console and test a second SSH session before changing login policy.
 2. Point a DNS A record at the VPS. Add AAAA only for working IPv6. Allow public TCP 80, 443 and 2222. Restrict administrative TCP 22 to your IP or VPN when feasible. Keep TCP 3000, 3001 and 5432 closed. Use a provider firewall or Docker-aware filtering and verify externally. [Docker's Debian installation notes](https://docs.docker.com/engine/install/debian/) cover package conflicts and firewall behavior.
 3. Create a private Standard S3 bucket in an OVH Public Cloud project, for example in SBG. Enable versioning and server-side encryption, avoid expiration of active objects and check that anonymous access is denied. Use a dedicated S3 key capable of inspecting this bucket and operating on its LFS objects. Record the exact regional endpoint and signing region from OVH. Use lowercase letters, digits and hyphens for the bucket name.
-4. Create an independent private Hetzner bucket for backups, with credentials separate from OVH. Keep a second copy of the restic password away from the VPS.
 
 The compose file reserves `172.30.77.0/29`. If this overlaps an existing network, update the subnet, Caddy address and trusted proxy `/32` together before deployment. Avoid running a second stack on the same host.
 
@@ -57,7 +73,7 @@ tofu validate
 tofu plan -out=storage.tfplan
 ```
 
-Review project, region and charges. To create that bucket, run `tofu apply storage.tfplan`, then `cd ..`. Protect the plan and state, keep an encrypted state backup and verify actual bucket privacy and encryption in OVH. Removing the resource configuration also removes its lifecycle guard. Provision S3 credentials, VPS, DNS and Hetzner separately.
+Review project, region and charges. To create that bucket, run `tofu apply storage.tfplan`, then `cd ..`. Protect the plan and state, keep an encrypted state backup and verify actual bucket privacy and encryption in OVH. Removing the resource configuration also removes its lifecycle guard. Provision S3 credentials, the VPS and DNS separately.
 
 ## 3. Deploy
 
@@ -70,7 +86,7 @@ ansible-playbook -i ansible/inventory.ini ansible/deploy.yml --syntax-check
 ansible-playbook -i ansible/inventory.ini ansible/deploy.yml
 ```
 
-Add `-K` if sudo prompts for a password. The play installs Docker from its Debian repository, Compose, rclone, restic and unattended-upgrades. It installs the schedule without enabling it. Check the unattended upgrade policy, timers and pending reboots. The play leaves SSH policy and the firewall under your control.
+Add `-K` if sudo prompts for a password. Ansible installs Docker, Compose, rclone, restic and unattended-upgrades. It installs `forgejo-backup.timer` and leaves it disabled on a fresh install. Review the upgrade policy and pending reboots. You manage SSH policy and the firewall separately.
 
 On the VPS, open a root shell and create the first administrator after the services become healthy. Replace the username and email.
 
@@ -95,7 +111,7 @@ From a workstation, substitute the administrative SSH destination.
 ssh -N -L 3001:127.0.0.1:3001 debian@YOUR_VPS_IP
 ```
 
-At [localhost:3001](http://localhost:3001), create the monitoring administrator and monitor the public HTTPS login page or `/api/healthz`. Add an external monitor for host outages. Run Unreal builds on a separate machine. Keep the forge host's Docker socket away from untrusted jobs.
+At [localhost:3001](http://localhost:3001), create a monitoring administrator and add an HTTPS check for `/api/healthz`. Uptime Kuma runs on the VPS, so detecting a complete host outage requires a separate external monitor. Run Unreal builds on a separate machine. Keep the forge host's Docker socket away from untrusted jobs.
 
 ## 4. Prove LFS before migration
 
@@ -110,9 +126,15 @@ The test refuses an existing ref, pushes a random 16 MiB LFS object to `main`, m
 
 Merge [Unreal attributes](examples/Unreal.gitattributes) and [ignore rules](examples/Unreal.gitignore) into the game's existing files before importing assets. Review plugin binaries and generated folders with `git status --ignored`. For existing repos inspect `git lfs ls-files`. Coordinate and back up any history rewrite before using `git lfs migrate import`. Transfer branches, tags and existing LFS objects with `git lfs push --all origin` as appropriate. Verify a fresh clone and old revisions before retiring the previous remote.
 
-## 5. Protect the data
+## Optional independent backups
 
-Run the [first backup](docs/backups.md) after the smoke test. Complete the [isolated restore drill](docs/recovery.md) before relying on this service. The backup pauses Forgejo and Uptime Kuma. The separate LFS mirror is outside restic encryption.
+Skip this section to use the current deployment model. Enabling this workflow requires a separate, billable Hetzner Object Storage bucket.
+
+1. Complete the [LFS smoke test](#4-prove-lfs-before-migration) and keep the test object. The backup script rejects an empty LFS inventory.
+2. Follow the [backup guide](docs/backups.md) to configure separate credentials and run the first backup during a maintenance window. The job pauses Forgejo and Uptime Kuma.
+3. Verify the snapshot and complete an [isolated restore drill](docs/recovery.md) before relying on the backup.
+
+Restic encrypts the database dump, application data, configuration and LFS inventory. The LFS files are copied separately with rclone and remain outside restic encryption. Keep the mirror private and store the restic password separately from the VPS.
 
 ## Updates and local checks
 
@@ -129,4 +151,4 @@ ansible-playbook -i ansible/inventory.ini.example ansible/deploy.yml --syntax-ch
 ansible-playbook -i ansible/inventory.ini.example ansible/backups.yml --syntax-check
 ```
 
-[Validation record](docs/validation.md) lists the checks performed on this build and the live checks still needed.
+The [original validation record](docs/validation.md) covers pre-deployment tests. On the live service, a fresh SSH clone retrieved a 16 MiB LFS test file with the same SHA-256 hash as the original. HTTPS, Git SSH and the health check also passed after a VPS reboot.
